@@ -653,8 +653,10 @@ async function computeBalancePlan(date, peopleNames) {
   for (const board of boardIds()) { idToPerson[board] = {}; people.forEach(p => { if (p.boards[board]) idToPerson[board][p.boards[board]] = p.name; }); }
 
   const cfg = loadConfig();
-  const pool = [];       // card chưa gán, có nhãn → sẽ chia
-  let noLabel = 0;       // card UPLOAD chưa gắn nhãn → bỏ qua
+  const baseOrder = nm => String(nm || '').replace(/-\d+$/, ''); // "LC#15603-1" -> "LC#15603"
+  const pool = [];        // card chưa gán, có nhãn → sẽ chia
+  const orderOwner = {};  // mã đơn gốc -> tên người đã làm/đã gán (để giữ nguyên đơn cho 1 người)
+  let noLabel = 0;        // card UPLOAD chưa gắn nhãn → bỏ qua
   for (const board of boardIds()) {
     const ctx = await buildContext(board);
     const L = ctx.labels;
@@ -662,11 +664,12 @@ async function computeBalancePlan(date, peopleNames) {
     // nền: Done DD/MM đã xong
     const doneList = ctx.lists.find(l => l.name === 'Done ' + tag);
     if (doneList) {
-      (await getCards(doneList.id, 'idMembers,idLabels')).forEach(c => {
+      (await getCards(doneList.id, 'name,idMembers,idLabels')).forEach(c => {
         const pn = ((c.idMembers || []).map(m => idToPerson[board][m]).find(Boolean));
         if (!pn) return;
         const lid = prodLabelOf(c);
         personByName[pn].base += lid ? pointsFor(L[lid].name, cfg.overrides) : 0;
+        orderOwner[baseOrder(c.name)] = pn; // đơn này người này đã làm → các card cùng đơn nên về cùng người
       });
     }
     // UPLOAD
@@ -678,21 +681,40 @@ async function computeBalancePlan(date, peopleNames) {
         const pts = pointsFor(L[lid].name, cfg.overrides);
         const mids = c.idMembers || [];
         const assignedTo = mids.map(m => idToPerson[board][m]).find(Boolean);
-        if (assignedTo) personByName[assignedTo].base += pts;        // đã gán cho người trong nhóm → nền
+        if (assignedTo) { personByName[assignedTo].base += pts; orderOwner[baseOrder(c.name)] = assignedTo; } // đã gán → nền + chủ đơn
         else if (mids.length === 0) pool.push({ board, cardId: c.id, name: c.name, points: pts }); // trống người → chia
         // gán cho người ngoài nhóm → không đụng
       });
     }
   }
-  // Greedy LPT: card điểm cao chia trước, cho người có tổng thấp nhất (phải là member của board card đó)
-  pool.sort((a, b) => b.points - a.points);
-  const tot = p => p.base + p.add;
+  // Gom card chưa gán theo MÃ ĐƠN gốc: cả cụm (các sản phẩm cùng 1 đơn) về cùng 1 người
+  const groupsMap = {};
   for (const card of pool) {
-    const cand = people.filter(p => p.boards[card.board]).sort((a, b) => tot(a) - tot(b));
-    if (!cand.length) { card.skipped = 'không ai là member của board này'; continue; }
-    const p = cand[0];
-    p.add += card.points; p.cards.push(card);
-    card.assignTo = p.name; card.memberId = p.boards[card.board];
+    const base = baseOrder(card.name);
+    const g = (groupsMap[base] = groupsMap[base] || { base, cards: [], points: 0, boards: new Set() });
+    g.cards.push(card); g.points += card.points; g.boards.add(card.board);
+  }
+  const groups = Object.values(groupsMap);
+  const tot = p => p.base + p.add;
+  const eligible = g => people.filter(p => [...g.boards].every(b => p.boards[b])); // member của mọi board cụm xuất hiện
+  function assignGroup(g, p) {
+    p.add += g.points;
+    g.cards.forEach(c => { c.assignTo = p.name; c.memberId = p.boards[c.board]; p.cards.push(c); });
+  }
+  // 1) Cụm mà 1 sản phẩm của đơn đã có người làm/đã gán → ép cả cụm về đúng người đó (giữ nguyên đơn)
+  const forced = [], free = [];
+  for (const g of groups) {
+    const owner = orderOwner[g.base];
+    if (owner && personByName[owner] && eligible(g).includes(personByName[owner])) { g.owner = personByName[owner]; forced.push(g); }
+    else free.push(g);
+  }
+  for (const g of forced) assignGroup(g, g.owner);
+  // 2) Cụm còn lại: chia LPT theo TỔNG điểm cụm — cụm nặng chia trước, cho người có tổng thấp nhất
+  free.sort((a, b) => b.points - a.points);
+  for (const g of free) {
+    const cand = eligible(g).sort((a, b) => tot(a) - tot(b));
+    if (!cand.length) { g.cards.forEach(c => c.skipped = 'không ai là member của board'); continue; }
+    assignGroup(g, cand[0]);
   }
   return {
     date, tag, noLabel,
