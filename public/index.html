@@ -498,7 +498,7 @@ async function initBalance(){
     balMembers=r.members||[];
     const box=$('balPeople');box.innerHTML='';
     balMembers.forEach(m=>{
-      const pre=/huy[eê]̀?n|mai\s*anh/i.test(m.name);
+      const pre=/huy|mai\s*anh/i.test(m.name);
       const lb=document.createElement('label');lb.style.cssText='font-size:.85rem;color:var(--fg);display:inline-flex;gap:5px;align-items:center;cursor:pointer';
       lb.innerHTML='<input type="checkbox" value="'+esc(m.name)+'"'+(pre?' checked':'')+'> '+esc(m.name);
       box.appendChild(lb);
