@@ -618,6 +618,134 @@ app.get('/api/shopify/push/status', (req, res) => {
   });
 });
 
+// ---------- Chia đơn đều điểm cho các designer ----------
+// Danh sách member (gộp 2 board theo tên, kèm id từng board để gán)
+app.get('/api/members', async (req, res) => {
+  try {
+    if (!(KEY && TOKEN && BOARD)) return res.status(400).json({ error: 'Chưa cấu hình Trello' });
+    const byName = {};
+    for (const board of boardIds()) {
+      const mem = await getMembers(board);
+      for (const id in mem) {
+        const name = mem[id];
+        byName[name] = byName[name] || { name, boards: {} };
+        byName[name].boards[board] = id;
+      }
+    }
+    res.json({ members: Object.values(byName).sort((a, b) => a.name.localeCompare(b.name)) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Tính phương án chia: điểm nền (Done + card UPLOAD đã gán hôm nay) + chia card UPLOAD chưa gán cho đều TỔNG ngày
+async function computeBalancePlan(date, peopleNames) {
+  const tag = ddmm(date);
+  // registry tên -> id theo board
+  const registry = {};
+  for (const board of boardIds()) {
+    const mem = await getMembers(board);
+    for (const id in mem) { const nm = mem[id]; (registry[nm] = registry[nm] || { name: nm, boards: {} }).boards[board] = id; }
+  }
+  const people = (peopleNames || []).filter(n => registry[n]).map(n => ({ name: n, boards: registry[n].boards, base: 0, add: 0, cards: [] }));
+  if (people.length < 2) throw new Error('Cần chọn ít nhất 2 người (có trên board) để chia');
+  const personByName = {}; people.forEach(p => personByName[p.name] = p);
+  // map board -> {memberId: personName} (chỉ người được chọn)
+  const idToPerson = {};
+  for (const board of boardIds()) { idToPerson[board] = {}; people.forEach(p => { if (p.boards[board]) idToPerson[board][p.boards[board]] = p.name; }); }
+
+  const cfg = loadConfig();
+  const pool = [];       // card chưa gán, có nhãn → sẽ chia
+  let noLabel = 0;       // card UPLOAD chưa gắn nhãn → bỏ qua
+  for (const board of boardIds()) {
+    const ctx = await buildContext(board);
+    const L = ctx.labels;
+    const prodLabelOf = c => (c.idLabels || []).find(id => { const l = L[id]; return l && l.name && !WORKFLOW_LABELS.has(l.name); });
+    // nền: Done DD/MM đã xong
+    const doneList = ctx.lists.find(l => l.name === 'Done ' + tag);
+    if (doneList) {
+      (await getCards(doneList.id, 'idMembers,idLabels')).forEach(c => {
+        const pn = ((c.idMembers || []).map(m => idToPerson[board][m]).find(Boolean));
+        if (!pn) return;
+        const lid = prodLabelOf(c);
+        personByName[pn].base += lid ? pointsFor(L[lid].name, cfg.overrides) : 0;
+      });
+    }
+    // UPLOAD
+    const upList = ctx.lists.find(l => l.name === UPLOAD_LIST) || ctx.lists.find(l => /upload/i.test(l.name));
+    if (upList) {
+      (await getCards(upList.id, 'name,idMembers,idLabels')).forEach(c => {
+        const lid = prodLabelOf(c);
+        if (!lid) { noLabel++; return; }                 // chưa gắn nhãn → bỏ qua
+        const pts = pointsFor(L[lid].name, cfg.overrides);
+        const mids = c.idMembers || [];
+        const assignedTo = mids.map(m => idToPerson[board][m]).find(Boolean);
+        if (assignedTo) personByName[assignedTo].base += pts;        // đã gán cho người trong nhóm → nền
+        else if (mids.length === 0) pool.push({ board, cardId: c.id, name: c.name, points: pts }); // trống người → chia
+        // gán cho người ngoài nhóm → không đụng
+      });
+    }
+  }
+  // Greedy LPT: card điểm cao chia trước, cho người có tổng thấp nhất (phải là member của board card đó)
+  pool.sort((a, b) => b.points - a.points);
+  const tot = p => p.base + p.add;
+  for (const card of pool) {
+    const cand = people.filter(p => p.boards[card.board]).sort((a, b) => tot(a) - tot(b));
+    if (!cand.length) { card.skipped = 'không ai là member của board này'; continue; }
+    const p = cand[0];
+    p.add += card.points; p.cards.push(card);
+    card.assignTo = p.name; card.memberId = p.boards[card.board];
+  }
+  return {
+    date, tag, noLabel,
+    people: people.map(p => ({ name: p.name, base: round(p.base), add: round(p.add), total: round(p.base + p.add), count: p.cards.length })),
+    assignments: pool.filter(c => c.assignTo).map(c => ({ board: c.board, cardId: c.cardId, name: c.name, points: c.points, assignTo: c.assignTo, memberId: c.memberId })),
+    skipped: pool.filter(c => !c.assignTo).map(c => ({ name: c.name, reason: c.skipped || '?' }))
+  };
+}
+
+// Xem trước (không gán)
+app.post('/api/balance/preview', async (req, res) => {
+  try {
+    if (!(KEY && TOKEN && BOARD)) return res.status(400).json({ error: 'Chưa cấu hình Trello' });
+    const { date, people } = req.body || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'date phải dạng YYYY-MM-DD' });
+    res.json(await computeBalancePlan(date, people));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Áp dụng: tính lại plan rồi gán member (chạy nền)
+async function runBalanceJob(job, date, people) {
+  try {
+    const plan = await computeBalancePlan(date, people);
+    job.total = plan.assignments.length;
+    job.people = plan.people;
+    for (const a of plan.assignments) {
+      try { await trelloPost('/cards/' + a.cardId + '/idMembers', { value: a.memberId }); job.created.push(a.name + ' → ' + a.assignTo); }
+      catch (e) { job.errors.push(a.name + ': ' + e.message); }
+      job.done++;
+    }
+  } catch (e) { job.fatal = e.message; } finally { job.finished = true; job.finishedAt = Date.now(); }
+}
+
+app.post('/api/balance/apply', async (req, res) => {
+  try {
+    if (!(KEY && TOKEN && BOARD)) return res.status(400).json({ error: 'Chưa cấu hình Trello' });
+    const { date, people } = req.body || {};
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return res.status(400).json({ error: 'date phải dạng YYYY-MM-DD' });
+    for (const [id, j] of jobs) if (j.finished && Date.now() - (j.finishedAt || 0) > 10 * 60 * 1000) jobs.delete(id);
+    const id = newJobId();
+    const job = { id, date, total: 0, done: 0, created: [], skipped: [], errors: [], finished: false, startedAt: Date.now() };
+    jobs.set(id, job);
+    runBalanceJob(job, date, people);
+    res.json({ jobId: id });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+app.get('/api/balance/status', (req, res) => {
+  const job = jobs.get(req.query.jobId);
+  if (!job) return res.status(404).json({ error: 'Không tìm thấy tiến trình.' });
+  res.json({ total: job.total, done: job.done, created: job.created, errors: job.errors, finished: job.finished, fatal: job.fatal || null, people: job.people || [] });
+});
+
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.listen(PORT, () => {
