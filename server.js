@@ -334,10 +334,11 @@ async function reportDay(dateStr) {
       for (const it in src[person].items) people[person].items[it] = (people[person].items[it] || 0) + src[person].items[it];
     }
   }
+  const dn = ('done ' + tag), on = ('ot ' + tag); // so khớp không phân biệt HOA/thường (vd "DONE 26/11")
   for (const board of boardIds()) {
     const ctx = await buildContext(board);
-    const doneList = ctx.lists.find(l => l.name === 'Done ' + tag);
-    const otList = ctx.lists.find(l => l.name === 'OT ' + tag);
+    const doneList = ctx.lists.find(l => (l.name || '').trim().toLowerCase() === dn);
+    const otList = ctx.lists.find(l => (l.name || '').trim().toLowerCase() === on);
     if (doneList) doneFound = true;
     if (otList) otFound = true;
     const daily = await scanList(doneList && doneList.id, ctx);
@@ -360,12 +361,12 @@ async function reportDay(dateStr) {
 // báo cáo tháng: duyệt mọi list Done DD/MM và OT DD/MM của tháng — gộp TẤT CẢ board
 async function reportMonth(month) {
   const mm = month.split('-')[1];
-  const dayRe = new RegExp('^(Done|OT) (\\d{2})\\/' + mm + '$');
+  const dayRe = new RegExp('^(Done|OT) (\\d{2})\\/' + mm + '$', 'i'); // không phân biệt HOA/thường
   const people = {}; const daysSet = {};
   for (const board of boardIds()) {
     const ctx = await buildContext(board);
     const targets = ctx.lists.map(l => {
-      const m = l.name.match(dayRe); return m ? { id: l.id, kind: m[1], day: m[2] } : null;
+      const m = (l.name || '').trim().match(dayRe); return m ? { id: l.id, kind: /done/i.test(m[1]) ? 'Done' : 'OT', day: m[2] } : null;
     }).filter(Boolean);
     for (const t of targets) {
       const per = await scanList(t.id, ctx);
@@ -661,8 +662,8 @@ async function computeBalancePlan(date, peopleNames) {
     const ctx = await buildContext(board);
     const L = ctx.labels;
     const prodLabelOf = c => (c.idLabels || []).find(id => { const l = L[id]; return l && l.name && !WORKFLOW_LABELS.has(l.name); });
-    // nền: Done DD/MM đã xong
-    const doneList = ctx.lists.find(l => l.name === 'Done ' + tag);
+    // nền: Done DD/MM đã xong (khớp không phân biệt HOA/thường)
+    const doneList = ctx.lists.find(l => (l.name || '').trim().toLowerCase() === ('done ' + tag));
     if (doneList) {
       (await getCards(doneList.id, 'name,idMembers,idLabels')).forEach(c => {
         const pn = ((c.idMembers || []).map(m => idToPerson[board][m]).find(Boolean));
