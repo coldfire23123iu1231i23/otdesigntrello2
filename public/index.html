@@ -87,6 +87,7 @@
     <button class="tab" id="tabMap" type="button">Phân loại sản phẩm</button>
     <button class="tab" id="tabTpl" type="button">Sản phẩm (Template)</button>
     <button class="tab" id="tabShop" type="button">Đơn Shopify → Trello</button>
+    <button class="tab" id="tabBalance" type="button">Chia đơn đều</button>
   </div>
 
   <!-- DAY -->
@@ -180,6 +181,31 @@
     <p class="hint">Chọn <b>Board</b> (TrueWave Des hoặc Des 2) rồi chọn cột để tạo card. Mỗi sản phẩm → 1 card: tiêu đề = mã đơn (LC#…), mô tả = tên khách + Custom Name/Number/Design Note, ảnh <b>Custom Design Image</b> làm cover. Card đã có trên cột UPLOAD của <b>bất kỳ board nào</b> được gắn nhãn <b style="color:var(--accent)">ĐÃ UPLOAD</b> và tự bỏ qua khi tạo (không trùng chéo giữa 2 board). Bấm <b style="color:var(--danger)">✕</b> ở góc card để bỏ sản phẩm không muốn tạo. Điểm ở tab "Quét theo ngày" / "Báo cáo tháng" được <b>cộng gộp Done + OT của cả 2 board</b>. <b>Cần token Trello có quyền ghi (read,write)</b>.</p>
   </section>
 
+  <!-- BALANCE: chia đơn đều điểm -->
+  <section id="viewBalance" class="hidden">
+    <div class="bar">
+      <input type="date" id="balDate">
+      <button class="go" id="btnBalPreview" type="button">Xem trước chia</button>
+      <span class="msg" id="balMsg"></span>
+    </div>
+    <div class="bar" id="balPeopleBar" style="gap:14px">
+      <span style="font-size:.82rem;color:var(--muted)">Chia cho:</span>
+      <span id="balPeople" style="display:flex;gap:14px;flex-wrap:wrap"></span>
+    </div>
+    <div class="sumwrap" id="balSumWrap" style="display:none">
+      <table>
+        <thead><tr><th>Người làm</th><th>Điểm đã có</th><th>+ Chia thêm</th><th>Số card chia</th><th>Tổng ngày (dự kiến)</th></tr></thead>
+        <tbody id="balBody"></tbody>
+      </table>
+    </div>
+    <div class="bar" id="balApplyBar" style="display:none">
+      <button class="go" id="btnBalApply" type="button">Áp dụng (gán member vào card)</button>
+      <span class="msg" id="balApplyMsg"></span>
+    </div>
+    <div class="breakdown" id="balDetail"></div>
+    <p class="hint">Chia đều các card ở cột <b>UPLOAD ĐƠN HÔM NAY</b> (của cả 2 board) cho các designer đã chọn, sao cho <b>tổng điểm trong ngày</b> của mỗi người gần bằng nhau. Điểm chấm theo nhãn sản phẩm (bảng Phân loại). Chỉ chia card <b>đã gắn nhãn</b> và <b>đang trống người</b>; card đã gán hoặc đã Done được tính làm <b>điểm nền</b>. Bấm "Áp dụng" sẽ <b>gán member</b> vào từng card trên Trello (điểm OT tính riêng, không gộp ở đây).</p>
+  </section>
+
   <p class="hint" id="cfgHint"></p>
 </div>
 
@@ -190,18 +216,20 @@ const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[
 let labelsCache=[];
 
 function show(id){
-  ['viewDay','viewMonth','viewMap','viewTpl','viewShop'].forEach(v=>$(v).classList.toggle('hidden',v!==id));
+  ['viewDay','viewMonth','viewMap','viewTpl','viewShop','viewBalance'].forEach(v=>$(v).classList.toggle('hidden',v!==id));
   $('tabDay').classList.toggle('on',id==='viewDay');
   $('tabMonth').classList.toggle('on',id==='viewMonth');
   $('tabMap').classList.toggle('on',id==='viewMap');
   $('tabTpl').classList.toggle('on',id==='viewTpl');
   $('tabShop').classList.toggle('on',id==='viewShop');
+  $('tabBalance').classList.toggle('on',id==='viewBalance');
 }
 $('tabDay').onclick=()=>show('viewDay');
 $('tabMonth').onclick=()=>{show('viewMonth');};
 $('tabMap').onclick=()=>{show('viewMap');if(!labelsCache.length)loadMap();};
 $('tabTpl').onclick=()=>{show('viewTpl');if(!tplCache.length)loadTemplate();};
 $('tabShop').onclick=()=>{show('viewShop');initShop();};
+$('tabBalance').onclick=()=>{show('viewBalance');initBalance();};
 
 // ---- day ----
 async function scanDay(){
@@ -461,10 +489,90 @@ async function pushOrders(){
 $('btnScanShop').onclick=scanOrders;
 $('btnPushShop').onclick=pushOrders;
 
+// ---- chia đơn đều điểm ----
+let balInited=false, balMembers=[], balPlan=null;
+async function initBalance(){
+  if(balInited)return; balInited=true;
+  try{
+    const r=await fetch('/api/members').then(x=>x.json());
+    balMembers=r.members||[];
+    const box=$('balPeople');box.innerHTML='';
+    balMembers.forEach(m=>{
+      const pre=/huy[eê]̀?n|mai\s*anh/i.test(m.name);
+      const lb=document.createElement('label');lb.style.cssText='font-size:.85rem;color:var(--fg);display:inline-flex;gap:5px;align-items:center;cursor:pointer';
+      lb.innerHTML='<input type="checkbox" value="'+esc(m.name)+'"'+(pre?' checked':'')+'> '+esc(m.name);
+      box.appendChild(lb);
+    });
+    if(!balMembers.length)$('balPeople').innerHTML='<span class="msg err">Không đọc được member của board.</span>';
+  }catch(e){$('balMsg').className='msg err';$('balMsg').textContent='Lỗi tải member: '+e.message;}
+}
+function balSelectedPeople(){ return [...$('balPeople').querySelectorAll('input:checked')].map(i=>i.value); }
+async function balPreview(){
+  const date=$('balDate').value;if(!date)return;
+  const people=balSelectedPeople();
+  if(people.length<2){$('balMsg').className='msg err';$('balMsg').textContent='Chọn ít nhất 2 người để chia.';return;}
+  const msg=$('balMsg');msg.className='msg';msg.textContent='Đang tính phương án chia…';
+  $('btnBalPreview').disabled=true;$('balSumWrap').style.display='none';$('balApplyBar').style.display='none';$('balDetail').innerHTML='';
+  try{
+    const r=await fetch('/api/balance/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({date,people})}).then(x=>x.json());
+    if(r.error)throw new Error(r.error);
+    balPlan={date,people};
+    renderBalance(r);
+    msg.className='msg ok';
+    msg.textContent='✓ Sẽ chia '+r.assignments.length+' card'+(r.noLabel?(' · '+r.noLabel+' card chưa gắn nhãn (bỏ qua)'):'')+(r.skipped.length?(' · '+r.skipped.length+' card không chia được'):'');
+  }catch(e){msg.className='msg err';msg.textContent='Lỗi: '+e.message;}
+  $('btnBalPreview').disabled=false;
+}
+function renderBalance(r){
+  const b=$('balBody');b.innerHTML='';
+  r.people.forEach(p=>{
+    const tr=document.createElement('tr');
+    tr.innerHTML='<td class="person">'+esc(p.name)+'</td><td>'+fmt(p.base)+'</td><td class="daily">+'+fmt(p.add)+'</td><td>'+p.count+'</td><td class="tot">'+fmt(p.total)+'</td>';
+    b.appendChild(tr);
+  });
+  $('balSumWrap').style.display='';
+  $('balApplyBar').style.display = r.assignments.length ? 'flex' : 'none';
+  // chi tiết card theo người
+  const bd=$('balDetail');bd.innerHTML='';
+  const byPerson={};r.assignments.forEach(a=>{(byPerson[a.assignTo]=byPerson[a.assignTo]||[]).push(a);});
+  Object.keys(byPerson).sort().forEach(pn=>{
+    const d=document.createElement('details');d.className='pb';
+    const chips=byPerson[pn].map(a=>'<span class="chip">'+esc(a.name)+' ('+fmt(a.points)+')</span>').join('');
+    d.innerHTML='<summary>'+esc(pn)+'<span class="r">'+byPerson[pn].length+' card</span></summary><div class="chips">'+chips+'</div>';
+    bd.appendChild(d);
+  });
+}
+async function balApply(){
+  if(!balPlan)return;
+  if(!confirm('Gán member vào các card theo phương án vừa xem? (Sẽ ghi lên Trello)'))return;
+  const msg=$('balApplyMsg');msg.className='msg';msg.textContent='Đang bắt đầu…';
+  $('btnBalApply').disabled=true;$('btnBalPreview').disabled=true;
+  try{
+    const start=await fetch('/api/balance/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(balPlan)}).then(x=>x.json());
+    if(start.error)throw new Error(start.error);
+    const jobId=start.jobId;
+    while(true){
+      await new Promise(r=>setTimeout(r,1500));
+      const s=await fetch('/api/balance/status?jobId='+jobId).then(x=>x.json());
+      if(s.error)throw new Error(s.error);
+      msg.className='msg';msg.textContent='Đang gán… '+s.done+'/'+s.total+(s.errors.length?(' · lỗi '+s.errors.length):'');
+      if(s.finished){
+        if(s.fatal)throw new Error(s.fatal);
+        msg.className=s.errors.length?'msg':'msg ok';
+        msg.textContent='✓ Xong: đã gán '+s.created.length+' card'+(s.errors.length?(' · lỗi '+s.errors.length):'');
+        break;
+      }
+    }
+  }catch(e){msg.className='msg err';msg.textContent='Lỗi: '+e.message;}
+  $('btnBalApply').disabled=false;$('btnBalPreview').disabled=false;
+}
+$('btnBalPreview').onclick=balPreview;
+$('btnBalApply').onclick=balApply;
+
 // init
 (function(){
   const today=new Date().toISOString().slice(0,10);
-  $('fDate').value=today; $('fMonth').value=today.slice(0,7); $('shopDate').value=today;
+  $('fDate').value=today; $('fMonth').value=today.slice(0,7); $('shopDate').value=today; $('balDate').value=today;
   fetch('/api/health').then(x=>x.json()).then(h=>{
     if(!h.hasTrello)$('cfgHint').textContent='⚠ Server chưa cấu hình Trello (TRELLO_KEY / TRELLO_TOKEN / TRELLO_BOARD). Thêm biến môi trường trên Railway rồi deploy lại.';
   }).catch(()=>{});
