@@ -690,17 +690,7 @@ async function computeBalancePlan(date, peopleNames) {
     const ctx = await buildContext(board);
     const L = ctx.labels;
     const prodLabelOf = c => (c.idLabels || []).find(id => { const l = L[id]; return l && l.name && !WORKFLOW_LABELS.has(l.name); });
-    // nền: Done DD/MM + GEN DONE (coi như đã xong hôm nay) — khớp không phân biệt HOA/thường
-    const baseLists = ctx.lists.filter(l => (l.name || '').trim().toLowerCase() === ('done ' + tag) || isGenDoneList(l.name));
-    for (const bl of baseLists) {
-      (await getCards(bl.id, 'name,idMembers,idLabels')).forEach(c => {
-        const pn = ((c.idMembers || []).map(m => idToPerson[board][m]).find(Boolean));
-        if (!pn) return;
-        const lid = prodLabelOf(c);
-        personByName[pn].base += lid ? pointsFor(L[lid].name, cfg.overrides) : 0;
-        orderOwner[baseOrder(c.name)] = pn; // đơn này người này đã làm → các card cùng đơn nên về cùng người
-      });
-    }
+    // Quy chuẩn mới: CHỈ tính điểm để chia từ cột UPLOAD ĐƠN HÔM NAY — không lấy nền từ Done/GEN DONE/cột khác.
     // UPLOAD
     const upList = ctx.lists.find(l => l.name === UPLOAD_LIST) || ctx.lists.find(l => /upload/i.test(l.name));
     if (upList) {
