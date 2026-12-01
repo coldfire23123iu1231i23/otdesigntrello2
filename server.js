@@ -44,6 +44,15 @@ const CLASSIFY_PASS = process.env.CLASSIFY_PASS || ''; // mật khẩu để ch�
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// "Hôm nay" theo múi giờ app (để tính cột GEN DONE không có ngày vào đúng ngày hôm nay)
+const APP_TZ = process.env.TZ || 'Asia/Bangkok';
+function todayStr() {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: APP_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+  catch (e) { return new Date().toISOString().slice(0, 10); }
+}
+// list "gen done" (GEN DONE / GEN (DONE)) — công đã xong nhưng chưa chuyển sang Done DD/MM
+const isGenDoneList = name => /gen.*done/i.test(String(name || ''));
+
 // ---------- config (overrides phân loại + đổi tên người) ----------
 function loadConfig() {
   try {
@@ -335,6 +344,7 @@ async function reportDay(dateStr) {
     }
   }
   const dn = ('done ' + tag), on = ('ot ' + tag); // so khớp không phân biệt HOA/thường (vd "DONE 26/11")
+  const isToday = (dateStr === todayStr());        // GEN DONE chỉ tính cho hôm nay
   for (const board of boardIds()) {
     const ctx = await buildContext(board);
     const doneList = ctx.lists.find(l => (l.name || '').trim().toLowerCase() === dn);
@@ -344,6 +354,11 @@ async function reportDay(dateStr) {
     const daily = await scanList(doneList && doneList.id, ctx);
     const ot = await scanList(otList && otList.id, ctx);
     add(daily, 'daily'); add(ot, 'ot');
+    if (isToday) { // cộng các cột GEN DONE vào điểm hằng ngày của hôm nay
+      for (const gl of ctx.lists.filter(l => isGenDoneList(l.name))) {
+        add(await scanList(gl.id, ctx), 'daily'); doneFound = true;
+      }
+    }
   }
   const rows = Object.values(people).sort((a, b) => (b.dailyPts + b.otPts) - (a.dailyPts + a.otPts));
   return {
@@ -363,6 +378,8 @@ async function reportMonth(month) {
   const mm = month.split('-')[1];
   const dayRe = new RegExp('^(Done|OT) (\\d{2})\\/' + mm + '$', 'i'); // không phân biệt HOA/thường
   const people = {}; const daysSet = {};
+  const today = todayStr();
+  const genDoneToday = (month === today.slice(0, 7)) ? today.slice(8, 10) : null; // cộng GEN DONE vào ngày hôm nay nếu tháng đang xem chứa hôm nay
   for (const board of boardIds()) {
     const ctx = await buildContext(board);
     const targets = ctx.lists.map(l => {
@@ -376,6 +393,17 @@ async function reportMonth(month) {
         if (t.kind === 'Done') people[person].dailyPts += per[person].pts;
         else people[person].otPts += per[person].pts;
         people[person].days[t.day] = (people[person].days[t.day] || 0) + per[person].pts;
+      }
+    }
+    if (genDoneToday) {
+      for (const gl of ctx.lists.filter(l => isGenDoneList(l.name))) {
+        const per = await scanList(gl.id, ctx);
+        daysSet[genDoneToday] = true;
+        for (const person in per) {
+          people[person] = people[person] || { person, dailyPts: 0, otPts: 0, days: {} };
+          people[person].dailyPts += per[person].pts;
+          people[person].days[genDoneToday] = (people[person].days[genDoneToday] || 0) + per[person].pts;
+        }
       }
     }
   }
@@ -662,10 +690,10 @@ async function computeBalancePlan(date, peopleNames) {
     const ctx = await buildContext(board);
     const L = ctx.labels;
     const prodLabelOf = c => (c.idLabels || []).find(id => { const l = L[id]; return l && l.name && !WORKFLOW_LABELS.has(l.name); });
-    // nền: Done DD/MM đã xong (khớp không phân biệt HOA/thường)
-    const doneList = ctx.lists.find(l => (l.name || '').trim().toLowerCase() === ('done ' + tag));
-    if (doneList) {
-      (await getCards(doneList.id, 'name,idMembers,idLabels')).forEach(c => {
+    // nền: Done DD/MM + GEN DONE (coi như đã xong hôm nay) — khớp không phân biệt HOA/thường
+    const baseLists = ctx.lists.filter(l => (l.name || '').trim().toLowerCase() === ('done ' + tag) || isGenDoneList(l.name));
+    for (const bl of baseLists) {
+      (await getCards(bl.id, 'name,idMembers,idLabels')).forEach(c => {
         const pn = ((c.idMembers || []).map(m => idToPerson[board][m]).find(Boolean));
         if (!pn) return;
         const lid = prodLabelOf(c);
