@@ -31,6 +31,7 @@ const BOARD2 = process.env.TRELLO_BOARD_2 || ''; // board phụ (vd TrueWave Des
 function boardIds() { return [BOARD, BOARD2].filter(Boolean); }
 const PORT = process.env.PORT || 3000;
 const CONFIG_PATH = process.env.CONFIG_PATH || path.join(__dirname, 'data', 'config.json');
+const CONFIG_SEED = path.join(__dirname, 'data', 'config.json'); // bản mẫu đi kèm repo (để seed vào Volume lần đầu)
 
 // Shopify (để quét đơn → tạo card Trello). TRELLO token phải có scope read,write mới tạo được card.
 const SHOP = (process.env.SHOPIFY_STORE || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
@@ -71,6 +72,18 @@ function saveConfig(cfg) {
     return false;
   }
 }
+// Lần đầu dùng Volume (CONFIG_PATH khác bản mẫu): nếu file chưa có thì copy bản mẫu repo sang
+// → giữ nguyên các điểm đã chỉnh, và từ đó về sau lưu bền trên Volume qua mọi lần deploy.
+function ensureConfigSeeded() {
+  try {
+    if (path.resolve(CONFIG_PATH) !== path.resolve(CONFIG_SEED) && !fs.existsSync(CONFIG_PATH) && fs.existsSync(CONFIG_SEED)) {
+      fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+      fs.copyFileSync(CONFIG_SEED, CONFIG_PATH);
+      console.log('Đã seed config từ repo sang', CONFIG_PATH);
+    }
+  } catch (e) { console.error('Seed config lỗi:', e.message); }
+}
+ensureConfigSeeded();
 
 // ---------- phân loại mặc định theo từ khoá ----------
 const WORKFLOW_LABELS = new Set(['OT', 'Cần gấp']);
