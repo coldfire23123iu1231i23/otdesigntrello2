@@ -106,12 +106,16 @@ async function trello(pathname, params) {
   url.searchParams.set('key', KEY);
   url.searchParams.set('token', TOKEN);
   if (params) for (const k in params) url.searchParams.set(k, params[k]);
-  const r = await fetch(url, { headers: { Accept: 'application/json' } });
-  if (!r.ok) {
-    const t = await r.text().catch(() => '');
-    throw new Error('Trello ' + r.status + ': ' + t.slice(0, 200));
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const r = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (r.status === 429) { await sleep(1000 * (attempt + 1)); continue; } // quá nhiều yêu cầu → chờ rồi thử lại
+    if (!r.ok) {
+      const t = await r.text().catch(() => '');
+      throw new Error('Trello ' + r.status + ': ' + t.slice(0, 200));
+    }
+    return r.json();
   }
-  return r.json();
+  throw new Error('Trello 429: quá nhiều yêu cầu (thử lại sau)');
 }
 async function trelloPost(pathname, params) {
   const url = new URL('https://api.trello.com/1' + pathname);
@@ -560,15 +564,16 @@ app.get('/api/lists', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// tập tên card đã có trên cột UPLOAD của TẤT CẢ board + đã push trước đó (đồng bộ "đã upload", tránh trùng chéo board)
+// tập tên card đang có trên TẤT CẢ các cột của TẤT CẢ board + đã push trước đó.
+// → đơn đã upload rồi dù đã kéo sang Done/cột khác vẫn nhận ra là "đã upload", không tạo trùng.
 async function uploadedState() {
   const set = new Set();
   if (KEY && TOKEN && BOARD) {
     for (const board of boardIds()) {
       try {
         const lists = await getLists(board);
-        const up = lists.find(l => l.name === UPLOAD_LIST) || lists.find(l => /upload/i.test(l.name));
-        if (up) { (await getCards(up.id, 'name')).forEach(c => set.add((c.name || '').trim())); }
+        const perList = await Promise.all(lists.map(l => getCards(l.id, 'name').catch(() => [])));
+        perList.forEach(cards => cards.forEach(c => set.add((c.name || '').trim())));
       } catch (e) { /* lỗi đọc board này → bỏ qua */ }
     }
     try { (loadConfig().pushedOrders || []).forEach(n => set.add(n)); } catch (e) {}
@@ -602,8 +607,8 @@ async function runPushJob(job, date, idList, names) {
     }
     const cfg = loadConfig();
     const known = new Set(cfg.pushedOrders || []);
-    let existNames = new Set();
-    try { (await getCards(idList, 'name')).forEach(c => existNames.add((c.name || '').trim())); } catch (e) {}
+    // Bỏ qua đơn đã có trên BẤT KỲ cột nào của cả 2 board (không chỉ cột UPLOAD) → không tạo trùng
+    const existNames = await uploadedState();
     job.total = cards.length;
     for (const o of cards) {
       if (known.has(o.name) || existNames.has(o.name)) { job.skipped.push(o.name); job.done++; continue; }
