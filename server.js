@@ -204,7 +204,7 @@ async function fetchCardsByDate(date) {
         title: li.title, variant: li.variantTitle, qty: li.quantity,
         attrs: (li.customAttributes || []).map(a => ({ k: a.key, v: a.value })),
         img: li.image && li.image.url
-      })).filter(li => !/gift\s*box/i.test(li.title || '')); // bỏ Gift Box, không tạo card
+      })).filter(li => (li.title || '').trim().toLowerCase() !== 'gift box'); // chỉ bỏ sản phẩm gói quà tên đúng "Gift Box" (KHÔNG bỏ chăn "Gift Box Shaped")
       lines.forEach((li, i) => {
         const customer = lineCustomName(li);
         cards.push({
