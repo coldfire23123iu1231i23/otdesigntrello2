@@ -564,6 +564,33 @@ app.get('/api/lists', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// Chẩn đoán cột UPLOAD: tổng card vs số tên khác nhau vs số đơn gốc + card trùng (nếu có)
+app.get('/api/diag/upload', async (req, res) => {
+  try {
+    if (!(KEY && TOKEN && BOARD)) return res.status(400).json({ error: 'Chưa cấu hình Trello' });
+    const out = [];
+    for (const board of boardIds()) {
+      const bname = await getBoardName(board);
+      const lists = await getLists(board);
+      const up = lists.find(l => l.name === UPLOAD_LIST) || lists.find(l => /upload/i.test(l.name));
+      if (!up) { out.push({ board: bname, note: 'không có cột UPLOAD' }); continue; }
+      const names = (await getCards(up.id, 'name')).map(c => (c.name || '').trim());
+      const counts = {}; names.forEach(n => counts[n] = (counts[n] || 0) + 1);
+      const dups = Object.entries(counts).filter(([k, v]) => v > 1).map(([k, v]) => ({ name: k, count: v }));
+      const bases = new Set(names.map(n => n.replace(/-\d+$/, '')));
+      out.push({
+        board: bname, listName: up.name,
+        totalCards: names.length,
+        distinctNames: Object.keys(counts).length,
+        distinctOrders: bases.size,
+        duplicateExtraCards: dups.reduce((s, d) => s + d.count - 1, 0),
+        duplicates: dups.slice(0, 50)
+      });
+    }
+    res.json(out);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // tập tên card đang có trên TẤT CẢ các cột của TẤT CẢ board + đã push trước đó.
 // → đơn đã upload rồi dù đã kéo sang Done/cột khác vẫn nhận ra là "đã upload", không tạo trùng.
 async function uploadedState() {
